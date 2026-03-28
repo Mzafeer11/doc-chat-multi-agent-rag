@@ -2,6 +2,7 @@ import gradio as gr
 import hashlib
 from typing import List, Dict
 import os
+from pathlib import Path
 
 from document_processor.file_handler import DocumentProcessor
 from retriever.builder import RetrieverBuilder
@@ -21,6 +22,29 @@ EXAMPLES = {
         "file_paths": ["examples/DeepSeek Technical Report.pdf"]
     }
 }
+
+
+def _resolve_input_file_path(file_obj) -> str:
+    """Resolve a filesystem path from either a Gradio file object or string path."""
+    if isinstance(file_obj, str):
+        return file_obj
+    return getattr(file_obj, "name", "")
+
+
+def _resolve_example_path(path: str) -> str:
+    """Resolve example file paths relative to app root when needed."""
+    if os.path.isabs(path) and os.path.exists(path):
+        return path
+
+    if os.path.exists(path):
+        return path
+
+    app_dir = Path(__file__).resolve().parent
+    candidate = app_dir / path
+    if candidate.exists():
+        return str(candidate)
+
+    return ""
 
 def main():
     processor = DocumentProcessor()
@@ -134,9 +158,10 @@ def main():
             # give Gradio something it can handle as "uploaded" files.
             loaded_files = []
             for path in file_paths:
-                if os.path.exists(path):
-                    # Gradio can accept a path directly, or a file-like object
-                    loaded_files.append(path)
+                resolved_path = _resolve_example_path(path)
+                if resolved_path:
+                    # Gradio can accept path strings directly.
+                    loaded_files.append(resolved_path)
                 else:
                     logger.warning(f"File not found: {path}")
 
@@ -156,13 +181,28 @@ def main():
                 if not question_text.strip():
                     raise ValueError("❌ Question cannot be empty")
                 if not uploaded_files:
-                    raise ValueError("❌ No documents uploaded")
+                    raise ValueError(
+                        "❌ No documents uploaded. If using examples, ensure the 'examples' folder is present in this runtime."
+                    )
 
-                current_hashes = _get_file_hashes(uploaded_files)
+                valid_uploaded_files = []
+                for f in uploaded_files:
+                    file_path = _resolve_input_file_path(f)
+                    if file_path and os.path.exists(file_path):
+                        valid_uploaded_files.append(f)
+                    else:
+                        logger.warning(f"Skipping missing file input: {file_path}")
+
+                if not valid_uploaded_files:
+                    raise ValueError(
+                        "❌ Documents could not be found on disk. If using built-in examples, copy the repository with its 'examples' folder."
+                    )
+
+                current_hashes = _get_file_hashes(valid_uploaded_files)
                 
                 if state["retriever"] is None or current_hashes != state["file_hashes"]:
                     logger.info("Processing new/changed documents...")
-                    chunks = processor.process(uploaded_files)
+                    chunks = processor.process(valid_uploaded_files)
                     retriever = retriever_builder.build_hybrid_retriever(chunks)
                     
                     state.update({
@@ -193,7 +233,10 @@ def _get_file_hashes(uploaded_files: List) -> frozenset:
     """Generate SHA-256 hashes for uploaded files."""
     hashes = set()
     for file in uploaded_files:
-        with open(file.name, "rb") as f:
+        file_path = _resolve_input_file_path(file)
+        if not file_path or not os.path.exists(file_path):
+            continue
+        with open(file_path, "rb") as f:
             hashes.add(hashlib.sha256(f.read()).hexdigest())
     return frozenset(hashes)
 

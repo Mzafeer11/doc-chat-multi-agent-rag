@@ -1,33 +1,23 @@
-from ibm_watsonx_ai.foundation_models import ModelInference
-from ibm_watsonx_ai import Credentials, APIClient
+from openai import OpenAI
 from typing import Dict, List
 from langchain.schema import Document
 from config.settings import settings
 import json
 
-credentials = Credentials(
-                   url = "https://us-south.ml.cloud.ibm.com",
-                  )
-client = APIClient(credentials)
-
 
 class ResearchAgent:
     def __init__(self):
         """
-        Initialize the research agent with the IBM WatsonX ModelInference.
+        Initialize the research agent with GitHub Models API (free, OpenAI-compatible).
         """
-        # Initialize the WatsonX ModelInference
-        print("Initializing ResearchAgent with IBM WatsonX ModelInference...")
-        self.model = ModelInference(
-            model_id="meta-llama/llama-3-2-90b-vision-instruct", 
-            credentials=credentials,
-            project_id="skills-network",
-            params={
-                "max_tokens": 300,            # Adjust based on desired response length
-                "temperature": 0.3,           # Controls randomness; lower values make output more deterministic
-            }
+        # Initialize GitHub Models client
+        print("Initializing ResearchAgent with GitHub Models API...")
+        self.client = OpenAI(
+            base_url="https://models.inference.ai.azure.com",
+            api_key=settings.GITHUB_TOKEN
         )
-        print("ModelInference initialized successfully.")
+        self.model_id = "gpt-4o-mini"  # Free model, good balance of speed/quality
+        print(f"ResearchAgent initialized with {self.model_id}")
 
     def sanitize_response(self, response_text: str) -> str:
         """
@@ -57,7 +47,7 @@ class ResearchAgent:
 
     def generate(self, question: str, documents: List[Document]) -> Dict:
         """
-        Generate an initial answer using the provided documents.
+        Generate an initial answer using the provided documents via GitHub Models.
         """
         print(f"ResearchAgent.generate called with question='{question}' and {len(documents)} documents.")
 
@@ -69,27 +59,35 @@ class ResearchAgent:
         prompt = self.generate_prompt(question, context)
         print("Prompt created for the LLM.")
 
-        # Call the LLM to generate the answer
+        # Call the GitHub Models API
         try:
-            print("Sending prompt to the model...")
-            response = self.model.chat(
+            print(f"Sending prompt to GitHub Models ({self.model_id})...")
+            response = self.client.chat.completions.create(
+                model=self.model_id,
                 messages=[
                     {
                         "role": "user",
-                        "content": prompt  # Ensure content is a string
+                        "content": prompt
                     }
-                ]
+                ],
+                temperature=0.3,
+                max_tokens=500
             )
             print("LLM response received.")
         except Exception as e:
             print(f"Error during model inference: {e}")
+            err = str(e).lower()
+            if "models permission" in err or "unauthorized" in err or "401" in err:
+                raise RuntimeError(
+                    "GitHub token is missing 'Models' permission. Generate a new token with Models access and update GITHUB_TOKEN in Kaggle Secrets."
+                ) from e
             raise RuntimeError("Failed to generate answer due to a model error.") from e
 
         # Extract and process the LLM's response
         try:
-            llm_response = response['choices'][0]['message']['content'].strip()
+            llm_response = response.choices[0].message.content.strip()
             print(f"Raw LLM response:\n{llm_response}")
-        except (IndexError, KeyError) as e:
+        except (IndexError, AttributeError) as e:
             print(f"Unexpected response structure: {e}")
             llm_response = "I cannot answer this question based on the provided documents."
 

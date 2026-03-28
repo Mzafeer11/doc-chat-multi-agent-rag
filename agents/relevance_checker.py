@@ -1,25 +1,21 @@
-from ibm_watsonx_ai.foundation_models import ModelInference
-from ibm_watsonx_ai import Credentials, APIClient
+from openai import OpenAI
 from config.settings import settings
 import re
 import logging
 
 logger = logging.getLogger(__name__)
 
-credentials = Credentials(
-                   url = "https://us-south.ml.cloud.ibm.com",
-                  )
-client = APIClient(credentials)
 
 class RelevanceChecker:
     def __init__(self):
-        # Initialize the WatsonX ModelInference
-        self.model = ModelInference(
-            model_id="ibm/granite-3-3-8b-instruct",
-            credentials=credentials,
-            project_id="skills-network",
-            params={"temperature": 0, "max_tokens": 10},
+        # Initialize GitHub Models client (free, OpenAI-compatible)
+        logger.info("Initializing RelevanceChecker with GitHub Models API...")
+        self.client = OpenAI(
+            base_url="https://models.inference.ai.azure.com",
+            api_key=settings.GITHUB_TOKEN
         )
+        self.model_id = "gpt-4o-mini"  # Free model
+        logger.info(f"RelevanceChecker initialized with {self.model_id}")
 
     def check(self, question: str, retriever, k=3) -> str:
         """
@@ -63,25 +59,33 @@ class RelevanceChecker:
         **Respond ONLY with one of the following labels: CAN_ANSWER, PARTIAL, NO_MATCH**
         """
 
-        # Call the LLM
+        # Call the GitHub Models API
         try:
-            response = self.model.chat(
+            response = self.client.chat.completions.create(
+                model=self.model_id,
                 messages=[
                     {
                         "role": "user",
-                        "content": prompt  # Changed from list to string
+                        "content": prompt
                     }
-                ]
+                ],
+                temperature=0.0,
+                max_tokens=50
             )
         except Exception as e:
             logger.error(f"Error during model inference: {e}")
+            err = str(e).lower()
+            if "models permission" in err or "unauthorized" in err or "401" in err:
+                logger.error(
+                    "GitHub token is missing 'Models' permission. Generate a new token with Models access and update GITHUB_TOKEN in Kaggle Secrets."
+                )
             return "NO_MATCH"
 
         # Extract the content from the response
         try:
-            llm_response = response['choices'][0]['message']['content'].strip().upper()
+            llm_response = response.choices[0].message.content.strip().upper()
             logger.debug(f"LLM response: {llm_response}")
-        except (IndexError, KeyError) as e:
+        except (IndexError, AttributeError) as e:
             logger.error(f"Unexpected response structure: {e}")
             return "NO_MATCH"
 

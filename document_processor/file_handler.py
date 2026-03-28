@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List
 from docling.document_converter import DocumentConverter
-from langchain_text_splitters import MarkdownHeaderTextSplitter
+from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from config import constants
 from config.settings import settings
 from utils.logging import logger
@@ -13,6 +13,7 @@ from utils.logging import logger
 class DocumentProcessor:
     def __init__(self):
         self.headers = [("#", "Header 1"), ("##", "Header 2")]
+        self.cache_version = "v2-small-chunks"
         self.cache_dir = Path(settings.CACHE_DIR)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         
@@ -32,7 +33,9 @@ class DocumentProcessor:
             try:
                 # Generate content-based hash for caching
                 with open(file.name, "rb") as f:
-                    file_hash = self._generate_hash(f.read())
+                    file_content = f.read()
+                    # Include processing version so older large-chunk cache is not reused.
+                    file_hash = self._generate_hash(self.cache_version.encode() + b"|" + file_content)
                 
                 cache_path = self.cache_dir / f"{file_hash}.pkl"
                 
@@ -59,15 +62,23 @@ class DocumentProcessor:
         return all_chunks
 
     def _process_file(self, file) -> List:
-        """Original processing logic with Docling"""
+        """Process file with bounded chunk sizes for embedding stability."""
         if not file.name.endswith(('.pdf', '.docx', '.txt', '.md')):
             logger.warning(f"Skipping unsupported file type: {file.name}")
             return []
 
         converter = DocumentConverter()
         markdown = converter.convert(file.name).document.export_to_markdown()
-        splitter = MarkdownHeaderTextSplitter(self.headers)
-        return splitter.split_text(markdown)
+        header_splitter = MarkdownHeaderTextSplitter(self.headers)
+        header_chunks = header_splitter.split_text(markdown)
+
+        # Secondary splitter keeps each chunk small enough for embedding requests.
+        char_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=1800,
+            chunk_overlap=200,
+            separators=["\n\n", "\n", ". ", " ", ""]
+        )
+        return char_splitter.split_documents(header_chunks)
 
     def _generate_hash(self, content: bytes) -> str:
         return hashlib.sha256(content).hexdigest()

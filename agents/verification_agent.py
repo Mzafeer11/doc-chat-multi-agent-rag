@@ -1,31 +1,23 @@
-import json  # Import for JSON serialization
-from ibm_watsonx_ai.foundation_models import ModelInference
-from ibm_watsonx_ai import Credentials, APIClient
+import json
+from openai import OpenAI
 from typing import Dict, List
 from langchain.schema import Document
+from config.settings import settings
 
-credentials = Credentials(
-                   url = "https://us-south.ml.cloud.ibm.com",
-                  )
-client = APIClient(credentials)
 
 class VerificationAgent:
     def __init__(self):
         """
-        Initialize the verification agent with the IBM WatsonX ModelInference.
+        Initialize the verification agent with GitHub Models API (free, OpenAI-compatible).
         """
-        # Initialize the WatsonX ModelInference
-        print("Initializing VerificationAgent with IBM WatsonX ModelInference...")
-        self.model = ModelInference(
-            model_id="ibm/granite-4-h-small", 
-            credentials=credentials,
-            project_id="skills-network",
-            params={
-                "max_tokens": 200,            # Adjust based on desired response length
-                "temperature": 0.0,           # Remove randomness for consistency
-            }
+        # Initialize GitHub Models client
+        print("Initializing VerificationAgent with GitHub Models API...")
+        self.client = OpenAI(
+            base_url="https://models.inference.ai.azure.com",
+            api_key=settings.GITHUB_TOKEN
         )
-        print("ModelInference initialized successfully.")
+        self.model_id = "gpt-4o-mini"  # Free model
+        print(f"VerificationAgent initialized with {self.model_id}")
 
     def sanitize_response(self, response_text: str) -> str:
         """
@@ -138,7 +130,7 @@ class VerificationAgent:
 
     def check(self, answer: str, documents: List[Document]) -> Dict:
         """
-        Verify the answer against the provided documents.
+        Verify the answer against the provided documents via GitHub Models.
         """
         print(f"VerificationAgent.check called with answer='{answer}' and {len(documents)} documents.")
 
@@ -150,27 +142,35 @@ class VerificationAgent:
         prompt = self.generate_prompt(answer, context)
         print("Prompt created for the LLM.")
 
-        # Call the LLM to generate the verification report
+        # Call the GitHub Models API to generate the verification report
         try:
-            print("Sending prompt to the model...")
-            response = self.model.chat(
+            print(f"Sending prompt to GitHub Models ({self.model_id})...")
+            response = self.client.chat.completions.create(
+                model=self.model_id,
                 messages=[
                     {
                         "role": "user",
-                        "content": prompt  # Ensure content is a string
+                        "content": prompt
                     }
-                ]
+                ],
+                temperature=0.0,
+                max_tokens=300
             )
             print("LLM response received.")
         except Exception as e:
             print(f"Error during model inference: {e}")
+            err = str(e).lower()
+            if "models permission" in err or "unauthorized" in err or "401" in err:
+                raise RuntimeError(
+                    "GitHub token is missing 'Models' permission. Generate a new token with Models access and update GITHUB_TOKEN in Kaggle Secrets."
+                ) from e
             raise RuntimeError("Failed to verify answer due to a model error.") from e
 
         # Extract and process the LLM's response
         try:
-            llm_response = response['choices'][0]['message']['content'].strip()
+            llm_response = response.choices[0].message.content.strip()
             print(f"Raw LLM response:\n{llm_response}")
-        except (IndexError, KeyError) as e:
+        except (IndexError, AttributeError) as e:
             print(f"Unexpected response structure: {e}")
             verification_report = {
                 "Supported": "NO",
